@@ -1,0 +1,66 @@
+name: Sync upstream & deploy
+
+on:
+  schedule:
+    # 每天 04:00 (UTC+8)
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "即使上游无更新也重新部署"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-deploy
+  cancel-in-progress: false
+
+jobs:
+  sync-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync upstream shuaiplus/nodewarden (merge)
+        id: sync
+        run: |
+          set -e
+          git remote add upstream https://github.com/shuaiplus/nodewarden.git 2>/dev/null || true
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "上游无更新"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git merge --no-edit upstream/main
+            git push origin HEAD:main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node
+        if: steps.sync.outputs.changed == 'true' || inputs.force_deploy == true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.sync.outputs.changed == 'true' || inputs.force_deploy == true
+        run: npm ci
+
+      - name: Deploy to Cloudflare Workers
+        if: steps.sync.outputs.changed == 'true' || inputs.force_deploy == true
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          packageManager: npm
+          command: deploy
